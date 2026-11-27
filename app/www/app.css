@@ -335,3 +335,15 @@ button:focus-visible, input:focus-visible, a:focus-visible, .card:focus-visible 
 .home-hero .logo { top: auto; bottom: 64px; text-align: left; font-size: 40px; max-width: 300px; }
 .logo { font-family: var(--display); }
 .chip.on, .toggle.on { background: var(--burgundy-hi); border-color: var(--gold); }
+
+.search { margin: 4px 0 10px; padding: 10px 12px; font-size: 16px; }
+.namegrid { display: flex; flex-wrap: wrap; gap: 6px; max-height: 260px; overflow-y: auto; }
+.nchip { display: inline-flex; align-items: center; gap: 4px; padding: 4px 10px; border-radius: 14px; background: var(--panel-2); border: 1px solid var(--line-soft); font-size: 14px; }
+.nchip.me { border-color: var(--gold); }
+.nchip.off { opacity: .55; }
+.crown.sm { width: 14px; height: 14px; display: inline-block; }
+.panel.tight { padding: 10px; margin-top: -6px; }
+.stepper b.stepv { min-width: 34px; text-align: center; font-size: 18px; color: var(--gold); }
+.msg.mention { background: rgba(237,199,133,.10); border-left: 3px solid var(--gold); padding-left: 6px; }
+.slow-note { font-size: 12px; color: var(--muted); margin: 0 2px 6px; }
+#newmsg { position: fixed; left: 50%; transform: translateX(-50%); bottom: calc(150px + var(--safe-b)); z-index: 30; padding: 8px 16px; border-radius: 18px; border: 1px solid var(--gold); background: var(--panel); color: var(--gold); font-weight: 700; }

@@ -1,4 +1,4 @@
-// Богове срещу Титани (работно име) — автоматична онлайн игра
+// Богове срещу Титани (работно име) — автоматична онлайн игра за 4–40 души
 // Сървър без външни библиотеки: Node http + Server-Sent Events.
 // Сървърът праща кодове и данни, а не готов текст — клиентът ги показва на BG или EN.
 'use strict';
@@ -12,7 +12,7 @@ const PORT = process.env.PORT || 3000;
 const PUBLIC = path.resolve(process.env.WWW_DIR || path.join(__dirname, '..', 'app', 'www'));
 
 // ---------------------------------------------------------------- роли
-// value = работна стойност за баланс (+ помага на Боговете, − на Титаните); ще се уточни с тестови партии.
+// value = стойност за баланс (+ помага на Боговете, − на Титаните). Обикновен Бог = +1, Титан = −6.
 const ROLES = {
   titan: { team: 'titans', value: -6 },
   god: { team: 'gods', value: 1 },
@@ -27,35 +27,47 @@ const ROLES = {
 // Ред на важност — при ръчен избор, ако картите са повече от играчите, отпадат отзад напред.
 const SPECIALS = ['apollo', 'athena', 'hades', 'hera', 'aphrodite', 'demeter', 'zeus'];
 
-// Автоматичен състав по брой играчи (останалите са обикновени Богове).
-const PRESETS = {
-  4: { titans: 1, roles: ['apollo'] },
-  5: { titans: 1, roles: ['apollo'] },
-  6: { titans: 1, roles: ['apollo', 'aphrodite'] },
-  7: { titans: 2, roles: ['apollo', 'athena'] },
-  8: { titans: 2, roles: ['apollo', 'athena', 'hades', 'aphrodite'] },
-  9: { titans: 2, roles: ['apollo', 'athena', 'hades', 'aphrodite', 'zeus'] },
-  10: { titans: 3, roles: ['apollo', 'hera', 'athena', 'hades', 'aphrodite'] },
-  11: { titans: 3, roles: ['apollo', 'hera', 'hades', 'aphrodite', 'zeus'] },
-  12: { titans: 3, roles: ['apollo', 'hera', 'hades', 'demeter', 'aphrodite', 'zeus'] },
-  13: { titans: 4, roles: SPECIALS },
-  14: { titans: 4, roles: SPECIALS },
-  15: { titans: 4, roles: SPECIALS },
-  16: { titans: 4, roles: SPECIALS },
-};
+// Кои специални карти влизат в Авто според броя играчи. Броят Титани се изчислява (autoTitans).
+function autoSpecials(n) {
+  if (n <= 5) return ['apollo'];
+  if (n === 6) return ['apollo', 'aphrodite'];
+  if (n === 7) return ['apollo', 'athena'];
+  if (n === 8) return ['apollo', 'athena', 'hades', 'aphrodite'];
+  if (n === 9) return ['apollo', 'athena', 'hades', 'aphrodite', 'zeus'];
+  if (n <= 11) return ['apollo', 'hera', 'athena', 'hades', 'aphrodite'];
+  if (n === 12) return ['apollo', 'hera', 'athena', 'hades', 'aphrodite', 'zeus'];
+  return SPECIALS;
+}
 
 const MIN_PLAYERS = 4;
-const MAX_PLAYERS = 16; // мащабирането до 80 е следващ етап
-const QUIET_FIRST_NIGHT_MAX = 5; // при до 5 играчи Титаните не нападат първата нощ (решение 7А)
-const T = { roles: 25, morning: 9, voteResult: 10, potion: 30, hades: 30, shot: 8 }; // секунди
+const MAX_PLAYERS = 40;
+const BALANCE_TARGET = 1; //     целеви сбор: леко в полза на Боговете (препоръката за нови играчи е +1…+3)
+const BIG_AT = 25; //            от толкова живи нататък важат правилата за голяма игра (решение 8А)
+const SLOW_AT = 30; //           бавен чат при повече живи
+const SLOW = { cooldown: 15, max: 150 };
+const BALLOT = 6; //             кандидати в бюлетината след номинации
+const ABSENT_CYCLES = 2; //      отсъстващ отпада след толкова пропуснати цикъла (решение 6А)
+const QUIET_FIRST_NIGHT_MAX = 5; // при до 5 играчи първата нощ е без нападение (решение 7А)
+const T = { roles: 25, morning: 9, voteResult: 10, potion: 30, hades: 30, shot: 8, nominate: 40 }; // секунди
 const CHAT_LIMIT = 200;
 
 const maxTitans = (n) => Math.max(1, Math.floor((Math.max(n, MIN_PLAYERS) - 1) / 2));
-const preset = (n) => PRESETS[Math.min(MAX_PLAYERS, Math.max(MIN_PLAYERS, n))];
+
+// Баланс: B = Σ стойности = n − 7·Титани + Σ(стойност − 1) на специалните.
+// Избира броя Титани, който докарва B най-близо до целта; при равни — по-малко Титани.
+function autoTitans(n, specials) {
+  const extra = specials.reduce((s, r) => s + ROLES[r].value - 1, 0);
+  let best = 1; let bestD = Infinity;
+  for (let t = 1; t <= maxTitans(n); t++) {
+    const d = Math.abs(n - 7 * t + extra - BALANCE_TARGET);
+    if (d < bestD) { best = t; bestD = d; }
+  }
+  return best;
+}
 
 // ---------------------------------------------------------------- стаи
 const rooms = new Map(); // code -> room
-const streams = new Map(); // code -> Set<{res, playerId}>
+const streams = new Map(); // code -> Set<{res, playerId, chatKey}>
 
 function newCode() {
   const A = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -66,11 +78,10 @@ function newCode() {
 }
 const newId = () => crypto.randomBytes(6).toString('hex');
 const shuffle = (a) => { for (let i = a.length - 1; i > 0; i--) { const j = crypto.randomInt(i + 1); [a[i], a[j]] = [a[j], a[i]]; } return a; };
-const pickRandom = (a) => a[crypto.randomInt(a.length)];
 
 function createRoom(host) {
   const room = {
-    code: newCode(), hostId: host.id, players: [host], touchedAt: Date.now(),
+    code: newCode(), hostId: host.id, players: [host], touchedAt: Date.now(), chatEpoch: 0,
     settings: {
       mode: 'auto', titans: 2,
       roles: { apollo: true, athena: true, hades: true, hera: false, aphrodite: false, demeter: false, zeus: false },
@@ -88,10 +99,13 @@ function resetGame(room) {
   room.phaseEndsAt = null;
   room.round = 0;
   room.chat = { day: [], titans: [], dead: [] };
+  room.chatEpoch += 1;
   room.log = [];
   room.night = null;
   room.lastProtect = null;
   room.votes = {};
+  room.noms = {};
+  room.ballot = null;
   room.voteReveal = null;
   room.morning = null;
   room.shot = null;
@@ -104,33 +118,30 @@ function resetGame(room) {
   room.hadesQueue = [];
   room.hadesId = null;
   room.after = null;
+  room.big = false;
   clearTimeout(room.timer);
-  for (const p of room.players) { p.alive = true; p.role = null; }
+  for (const p of room.players) { p.alive = true; p.role = null; p.missed = 0; }
 }
 
 const player = (room, id) => room.players.find((p) => p.id === id);
 const alive = (room) => room.players.filter((p) => p.alive);
+const online = (p) => p.connected > 0;
 const aliveTitans = (room) => alive(room).filter((p) => p.role === 'titan');
 const aliveRole = (room, role) => alive(room).find((p) => p.role === role);
 const loverOf = (room, id) => (room.lovers && room.lovers.includes(id) ? room.lovers.find((x) => x !== id) : null);
+// „Всички са действали“ — офлайн играчите не бавят фазата; за тях работи таймерът.
+const allDone = (list, fn) => list.filter(online).every(fn);
 
-// Дневникът пази събития като данни; клиентът ги превежда.
 function addLog(room, e) { room.log.push({ ...e, t: Date.now() }); }
-
-function pushChat(room, channel, from, text) {
-  const list = room.chat[channel];
-  list.push({ id: newId(), from: from.id, name: from.name, text, t: Date.now() });
-  if (list.length > CHAT_LIMIT) list.splice(0, list.length - CHAT_LIMIT);
-}
 
 // ---------------------------------------------------------------- състав
 function composition(room) {
-  const n = room.players.length;
+  const n = Math.max(room.players.length, MIN_PLAYERS);
   const s = room.settings;
   let titans; let specials;
   if (s.mode === 'auto') {
-    const p = preset(n);
-    titans = p.titans; specials = [...p.roles];
+    specials = autoSpecials(n);
+    titans = autoTitans(n, specials);
   } else {
     titans = Math.max(1, Math.min(s.titans | 0, maxTitans(n)));
     specials = SPECIALS.filter((r) => s.roles[r]);
@@ -140,7 +151,7 @@ function composition(room) {
     specials.pop();
     if (!specials.includes('hades')) specials = specials.filter((r) => r !== 'demeter');
   }
-  const roles = [...Array(Math.min(titans, n)).fill('titan'), ...specials];
+  const roles = [...Array(titans).fill('titan'), ...specials];
   while (roles.length < n) roles.push('god');
   return roles;
 }
@@ -153,7 +164,7 @@ const balance = (roles) => roles.reduce((s, r) => s + ROLES[r].value, 0);
 
 // ---------------------------------------------------------------- отпадане и вериги
 // Всеки отпада веднъж. Свързаният от Афродита отпада веднага; Хадес чака своя ход.
-// Навън причината „Титани“ и „отрова“ се показва еднакво — „през нощта“.
+// Навън „Титани“ и „отрова“ се показват еднакво — „през нощта“.
 function kill(room, p, cause, deaths) {
   if (!p || !p.alive) return;
   p.alive = false;
@@ -182,14 +193,15 @@ function onTimeout(room) {
     case 'potion': return resolveNight(room);
     case 'morning': case 'voteResult': case 'shot': return afterAnnouncement(room);
     case 'hades': return resolveShot(room, null);
-    case 'day': return startVote(room);
+    case 'day': return endDay(room);
+    case 'nominate': return resolveNominate(room);
     case 'vote': return resolveVote(room);
   }
 }
 
 function startGame(room) {
-  const roles = shuffle(composition(room));
-  room.players.forEach((p, i) => { p.role = roles[i]; p.alive = true; });
+  const roles = shuffle(composition(room).slice(0, room.players.length));
+  room.players.forEach((p, i) => { p.role = roles[i]; p.alive = true; p.missed = 0; });
   room.composition = countRoles(roles);
   room.balance = balance(roles);
   room.ready = new Set();
@@ -200,9 +212,12 @@ function startGame(room) {
 
 function startNight(room) {
   room.round += 1;
+  room.big = alive(room).length >= BIG_AT;
+  const titans = aliveTitans(room).length;
   room.night = {
-    titanVotes: {}, apollo: null, protect: null, aphrodite: false, potionDone: false, save: false, poison: null,
+    titanVotes: {}, apollo: null, protect: null, aphrodite: false, potionDone: false, save: null, poison: null,
     quiet: room.round === 1 && room.players.length <= QUIET_FIRST_NIGHT_MAX,
+    k: room.big ? Math.max(1, Math.ceil(titans / 4)) : 1, // колко цели нападат Титаните тази нощ
   };
   room.ready = new Set();
   addLog(room, { e: 'night', r: room.round });
@@ -213,43 +228,39 @@ const aphroditeActs = (room) => room.round === 1 && !room.lovers && !!aliveRole(
 
 function nightDone(room) {
   const n = room.night;
-  if (!n.quiet && aliveTitans(room).some((w) => !n.titanVotes[w.id])) return false;
-  if (aliveRole(room, 'apollo') && !n.apollo) return false;
-  if (aliveRole(room, 'athena') && !n.protect) return false;
-  if (aphroditeActs(room) && !n.aphrodite) return false;
-  return true;
+  if (!n.quiet && !allDone(aliveTitans(room), (w) => n.titanVotes[w.id])) return false;
+  const need = (role, ok) => { const p = aliveRole(room, role); return !p || !online(p) || ok; };
+  return need('apollo', n.apollo) && need('athena', n.protect) && need('aphrodite', !aphroditeActs(room) || n.aphrodite);
 }
 
-// Мнозинство сред Титаните; при равенство между водещите — жребий.
-function titanTarget(room) {
-  if (room.night.quiet) return null;
+// Целите на Титаните: най-гласуваните k играчи; при равенство — жребий.
+function titanTargets(room) {
+  const n = room.night;
+  if (n.quiet) return [];
   const tally = {};
   for (const w of aliveTitans(room)) {
-    const t = room.night.titanVotes[w.id];
+    const t = n.titanVotes[w.id];
     if (t) tally[t] = (tally[t] || 0) + 1;
   }
-  const entries = Object.entries(tally);
-  if (!entries.length) return null;
-  const top = Math.max(...entries.map((e) => e[1]));
-  return pickRandom(entries.filter((e) => e[1] === top).map((e) => e[0]));
+  return Object.entries(tally)
+    .map(([id, c]) => ({ id, c, r: crypto.randomInt(1e9) }))
+    .sort((a, b) => b.c - a.c || a.r - b.r)
+    .slice(0, n.k)
+    .map((x) => x.id);
 }
 
-// Жертвата, ако никой не я спаси: Атина → Деметра (Хадес жив и не отровен тази нощ).
-function pendingVictim(room, poisonId) {
+// Реалните жертви, ако Хера не помогне: Атина → Деметра (Хадес жив и не отровен тази нощ).
+function pendingVictims(room, poisonId) {
   const n = room.night;
-  const v = n.target && player(room, n.target);
-  if (!v || !v.alive) return null;
-  if (n.protect === v.id) return null;
-  if (v.role === 'demeter') {
-    const h = aliveRole(room, 'hades');
-    if (h && h.id !== poisonId) return null;
-  }
-  return v;
+  const h = aliveRole(room, 'hades');
+  const hadesSafe = h && h.id !== poisonId;
+  return (n.targets || []).map((id) => player(room, id)).filter((v) => v && v.alive
+    && n.protect !== v.id && !(v.role === 'demeter' && hadesSafe));
 }
 
 function endNightMain(room) {
   if (room.phase !== 'night') return;
-  room.night.target = titanTarget(room);
+  room.night.targets = titanTargets(room);
   const h = aliveRole(room, 'hera');
   if (h && (room.potions.heal || room.potions.poison)) return setPhase(room, 'potion', T.potion);
   resolveNight(room);
@@ -258,11 +269,14 @@ function endNightMain(room) {
 function resolveNight(room) {
   if (room.phase !== 'night' && room.phase !== 'potion') return;
   const n = room.night;
-  if (n.target === undefined) n.target = titanTarget(room);
+  if (!n.targets) n.targets = titanTargets(room);
   room.lastProtect = aliveRole(room, 'athena') ? n.protect : null;
   const deaths = [];
-  const victim = pendingVictim(room, n.poison);
-  if (victim && !(n.save && room.potions.heal)) kill(room, victim, 'titans', deaths);
+  const victims = pendingVictims(room, n.poison);
+  for (const v of victims) {
+    if (n.save === v.id && room.potions.heal) continue;
+    kill(room, v, 'titans', deaths);
+  }
   if (n.save) room.potions.heal = false;
   if (n.poison) { room.potions.poison = false; kill(room, player(room, n.poison), 'poison', deaths); }
   if (!deaths.length) addLog(room, { e: 'quiet', r: room.round });
@@ -273,8 +287,32 @@ function resolveNight(room) {
 
 function startDay(room) {
   room.ready = new Set();
+  room.big = alive(room).length >= BIG_AT;
+  room.ballot = null;
   addLog(room, { e: 'day', r: room.round });
   setPhase(room, 'day', room.settings.dayTime);
+}
+
+// В голяма игра преди вота има номинации — в бюлетината влизат най-посочените.
+function endDay(room) {
+  if (room.phase !== 'day') return;
+  if (room.big) { room.noms = {}; return setPhase(room, 'nominate', T.nominate); }
+  startVote(room);
+}
+
+function resolveNominate(room) {
+  if (room.phase !== 'nominate') return;
+  const tally = {};
+  for (const [v, t] of Object.entries(room.noms)) if (player(room, v)?.alive && player(room, t)?.alive) tally[t] = (tally[t] || 0) + 1;
+  const sorted = Object.entries(tally).sort((a, b) => b[1] - a[1]);
+  let ballot = sorted.slice(0, BALLOT);
+  if (sorted.length > BALLOT) { // равните с последното място също влизат (до 8)
+    const cut = ballot[ballot.length - 1][1];
+    ballot = sorted.filter((e) => e[1] >= cut).slice(0, BALLOT + 2);
+  }
+  room.ballot = ballot.length >= 2 ? ballot.map((e) => e[0]) : null; // под 2 номинирани → вот за всички
+  room.nomTally = sorted.slice(0, 12).map(([id, c]) => ({ name: player(room, id).name, count: c }));
+  startVote(room);
 }
 
 function startVote(room) {
@@ -282,33 +320,42 @@ function startVote(room) {
   setPhase(room, 'vote', room.settings.voteTime);
 }
 
-// Мнозинство. При равенство решава гласът на живия Зевс, ако е за някой от равните; иначе никой не отпада.
+// Отпадат най-гласуваните: 1, а в голяма игра по 1 на всеки 25 живи.
+// Ако на границата има равенство: живият Зевс решава, ако е гласувал за някой от равните; иначе равните остават.
 function resolveVote(room) {
   if (room.phase !== 'vote') return;
+  const al = alive(room);
+  const m = room.big ? Math.max(1, Math.ceil(al.length / BIG_AT)) : 1;
   const tally = {};
   for (const [voter, target] of Object.entries(room.votes)) {
-    if (player(room, voter)?.alive) tally[target] = (tally[target] || 0) + 1;
+    if (player(room, voter)?.alive && player(room, target)?.alive) tally[target] = (tally[target] || 0) + 1;
   }
   const entries = Object.entries(tally).sort((a, b) => b[1] - a[1]);
-  let out = null; let tie = false; let zeusBreak = false;
-  if (entries.length) {
-    const top = entries[0][1];
-    const leaders = entries.filter((e) => e[1] === top).map((e) => e[0]);
-    if (leaders.length === 1) out = player(room, leaders[0]);
-    else {
-      const z = aliveRole(room, 'zeus');
-      const zv = z && room.votes[z.id];
-      if (zv && leaders.includes(zv)) { out = player(room, zv); zeusBreak = true; } else tie = true;
-    }
+  const outs = []; let tie = false; let zeusBreak = false;
+  let i = 0;
+  while (outs.length < m && i < entries.length) {
+    const c = entries[i][1];
+    const group = entries.filter((e) => e[1] === c).map((e) => e[0]);
+    i += group.length;
+    if (outs.length + group.length <= m) { outs.push(...group); continue; }
+    const z = aliveRole(room, 'zeus');
+    const zv = z && room.votes[z.id];
+    if (zv && group.includes(zv)) { outs.push(zv); zeusBreak = true; } else tie = true;
+    break;
   }
   const votes = Object.entries(room.votes).map(([v, t]) => ({ voter: player(room, v).name, target: player(room, t).name }));
   const deaths = [];
-  if (out) kill(room, out, 'vote', deaths);
-  else addLog(room, { e: 'voteNone', tie });
+  for (const id of outs) kill(room, player(room, id), 'vote', deaths);
+  if (!outs.length) addLog(room, { e: 'voteNone', tie });
+  // Отсъстващи: офлайн и без глас два поредни цикъла → напускат Олимп (само в голяма игра).
+  for (const p of alive(room)) {
+    if (!online(p) && !room.votes[p.id]) p.missed = (p.missed || 0) + 1; else p.missed = 0;
+    if (room.big && p.missed >= ABSENT_CYCLES) kill(room, p, 'left', deaths);
+  }
   room.voteReveal = {
     round: room.round, votes, tie, zeusBreak, deaths,
-    tally: entries.map(([id, c]) => ({ name: player(room, id).name, count: c })),
-    out: out ? { id: out.id, name: out.name, role: out.role } : null,
+    tally: entries.slice(0, 20).map(([id, c]) => ({ name: player(room, id).name, count: c })),
+    outs: outs.map((id) => { const p = player(room, id); return { id: p.id, name: p.name, role: p.role }; }),
   };
   room.after = 'night';
   setPhase(room, 'voteResult', T.voteResult);
@@ -343,7 +390,6 @@ function checkWinner(room) {
   return null;
 }
 
-// След всяко обявяване: първо ходът на Хадес, после проверка за победа, после следващата фаза.
 function afterAnnouncement(room) {
   const w = checkWinner(room);
   if (room.hadesQueue.length && w !== 'gods' && alive(room).length > 0) return startHades(room);
@@ -356,8 +402,21 @@ function afterAnnouncement(room) {
   return room.after === 'night' ? startNight(room) : startDay(room);
 }
 
+// ---------------------------------------------------------------- видимост на чатовете
+function canSee(room, p, ch) {
+  if (room.phase === 'lobby') return false;
+  if (ch === 'day') return true;
+  if (ch === 'titans') return p.role === 'titan';
+  if (ch === 'dead') return !p.alive || room.phase === 'end';
+  return false;
+}
+const chatKey = (room, p) => `${room.chatEpoch}:${['day', 'titans', 'dead'].filter((c) => canSee(room, p, c)).join(',')}`;
+const slowChat = (room) => room.phase !== 'lobby' && alive(room).length > SLOW_AT;
+
 // ---------------------------------------------------------------- изглед за всеки играч
-function viewFor(room, me) {
+// Чатът се праща цял само при свързване или когато играчът получи достъп до нов канал;
+// иначе новите съобщения пътуват поотделно (pushChat), за да е лек трафикът при 80 души.
+function viewFor(room, me, withChat) {
   const ended = room.phase === 'end';
   const inGame = room.phase !== 'lobby';
   const isTitan = me.role === 'titan';
@@ -372,33 +431,37 @@ function viewFor(room, me) {
     hostId: room.hostId,
     composition: room.composition || countRoles(comp),
     balance: room.composition ? room.balance : balance(comp),
+    previewFor: room.composition ? null : Math.max(room.players.length, MIN_PLAYERS),
     minPlayers: MIN_PLAYERS,
     maxPlayers: MAX_PLAYERS,
     maxTitans: maxTitans(room.players.length),
     values: Object.fromEntries(Object.entries(ROLES).map(([k, r]) => [k, r.value])),
+    big: room.big, bigAt: BIG_AT,
+    chatEpoch: room.chatEpoch,
+    slow: slowChat(room) ? SLOW : null,
     me: {
       id: me.id, name: me.name, alive: me.alive, isHost: room.hostId === me.id,
       role: inGame ? me.role : null,
       ready: room.ready.has(me.id),
     },
     players: room.players.map((p) => ({
-      id: p.id, name: p.name, alive: p.alive, connected: p.connected > 0,
+      id: p.id, name: p.name, alive: p.alive, connected: online(p),
       isHost: room.hostId === p.id,
       role: (ended || (!p.alive && inGame) || p.id === me.id || (isTitan && p.role === 'titan' && inGame)) ? p.role : null,
       ready: room.ready.has(p.id),
-      voted: room.phase === 'vote' ? !!room.votes[p.id] : undefined,
+      voted: room.phase === 'vote' ? !!room.votes[p.id] : room.phase === 'nominate' ? !!room.noms[p.id] : undefined,
     })),
-    chat: {},
     log: room.log,
     morning: room.morning,
     voteReveal: room.voteReveal,
     shot: room.shot,
     winner: room.winner,
   };
+  if (withChat) {
+    v.chat = {};
+    for (const ch of ['day', 'titans', 'dead']) if (canSee(room, me, ch)) v.chat[ch] = room.chat[ch];
+  }
   if (inGame) {
-    v.chat.day = room.chat.day;
-    if (isTitan) v.chat.titans = room.chat.titans;
-    if (!me.alive || ended) v.chat.dead = room.chat.dead;
     const l = loverOf(room, me.id);
     if (l) v.lover = player(room, l).name;
     if ((me.role === 'aphrodite' || ended) && room.lovers) v.lovers = room.lovers.map((id) => player(room, id).name);
@@ -409,13 +472,13 @@ function viewFor(room, me) {
     if (isTitan) {
       v.titanVotes = Object.fromEntries(Object.entries(n.titanVotes).map(([w, t]) => [player(room, w).name, player(room, t).name]));
       v.myPick = n.titanVotes[me.id] || null;
+      v.attacks = n.k;
     }
     if (me.role === 'apollo') v.myPick = n.apollo;
     if (me.role === 'athena') v.myPick = n.protect;
     if (me.role === 'aphrodite') { v.aphroditeTurn = room.round === 1 && (aphroditeActs(room) || n.aphrodite); v.myPick = n.aphrodite ? 'done' : null; }
     if (me.role === 'hera' && room.phase === 'potion') {
-      const pv = pendingVictim(room, null);
-      v.hera = { heal: room.potions.heal, poison: room.potions.poison, victim: pv ? { id: pv.id, name: pv.name } : null, done: n.potionDone };
+      v.hera = { heal: room.potions.heal, poison: room.potions.poison, victims: pendingVictims(room, null).map((p) => ({ id: p.id, name: p.name })), done: n.potionDone };
     }
   }
   if (me.role === 'hera' && inGame) v.potions = room.potions;
@@ -423,22 +486,44 @@ function viewFor(room, me) {
     const h = player(room, room.hadesId);
     v.hades = { id: h.id, name: h.name };
   }
+  if (room.phase === 'nominate') v.myNom = room.noms[me.id] || null;
+  if (room.phase === 'vote') { v.myVote = room.votes[me.id] || null; v.ballot = room.ballot; v.nomTally = room.ballot ? room.nomTally : null; }
   if (me.role === 'athena') v.lastProtect = room.lastProtect;
   if (me.role === 'apollo') v.apolloResults = room.apolloResults[me.id] || [];
-  if (room.phase === 'vote') v.myVote = room.votes[me.id] || null;
   return v;
 }
 
 function send(res, data) { res.write(`data: ${JSON.stringify(data)}\n\n`); }
 
+// Честите действия (гласове, готовност) се събират и пращат наведнъж до 200 ms.
+function broadcastSoon(room) {
+  if (room.bTimer) return;
+  room.bTimer = setTimeout(() => { room.bTimer = null; broadcast(room); }, 200);
+}
+
 function broadcast(room) {
+  if (room.bTimer) { clearTimeout(room.bTimer); room.bTimer = null; }
   room.touchedAt = Date.now();
   const set = streams.get(room.code);
   if (!set) return;
   for (const s of set) {
     const p = player(room, s.playerId);
-    if (p) send(s.res, viewFor(room, p));
-    else { send(s.res, { kicked: true }); }
+    if (!p) { send(s.res, { kicked: true }); continue; }
+    const key = chatKey(room, p);
+    send(s.res, viewFor(room, p, key !== s.chatKey));
+    s.chatKey = key;
+  }
+}
+
+function pushChat(room, ch, from, text) {
+  const list = room.chat[ch];
+  const m = { id: newId(), from: from.id, name: from.name, text, t: Date.now() };
+  list.push(m);
+  if (list.length > CHAT_LIMIT) list.splice(0, list.length - CHAT_LIMIT);
+  room.touchedAt = Date.now();
+  for (const s of streams.get(room.code) || []) {
+    const p = player(room, s.playerId);
+    if (p && canSee(room, p, ch)) send(s.res, { chatMsg: { ch, m, epoch: room.chatEpoch } });
   }
 }
 
@@ -453,10 +538,10 @@ function act(room, me, a) {
       if (!isHost || room.phase !== 'lobby') fail('hostOnly');
       const s = room.settings; const x = a.settings || {};
       if (x.mode === 'auto' || x.mode === 'custom') {
-        if (x.mode === 'custom' && s.mode === 'auto') {
-          const p = preset(room.players.length);
-          s.titans = p.titans;
-          for (const r of SPECIALS) s.roles[r] = p.roles.includes(r);
+        if (x.mode === 'custom' && s.mode === 'auto') { // ръчният режим започва от текущия автоматичен състав
+          const c = countRoles(composition(room));
+          s.titans = c.titan || 1;
+          for (const r of SPECIALS) s.roles[r] = !!c[r];
         }
         s.mode = x.mode;
       }
@@ -481,10 +566,10 @@ function act(room, me, a) {
     case 'ready':
       if (room.phase === 'roles') {
         room.ready.add(me.id);
-        if (room.players.every((p) => room.ready.has(p.id))) return startNight(room);
+        if (allDone(room.players, (p) => room.ready.has(p.id))) return startNight(room);
       } else if (room.phase === 'day' && me.alive) {
         if (room.ready.has(me.id)) room.ready.delete(me.id); else room.ready.add(me.id);
-        if (alive(room).every((p) => room.ready.has(p.id))) return startVote(room);
+        if (allDone(alive(room), (p) => room.ready.has(p.id))) return endDay(room);
       }
       break;
     case 'night': {
@@ -525,8 +610,10 @@ function act(room, me, a) {
       if (n.potionDone) fail('already');
       if (a.save) {
         if (!room.potions.heal) fail('healUsed');
-        if (!pendingVictim(room, null)) fail('noVictim');
-        n.save = true;
+        const vs = pendingVictims(room, null);
+        const pick = typeof a.save === 'string' ? a.save : vs[0]?.id;
+        if (!vs.some((v) => v.id === pick)) fail('noVictim');
+        n.save = pick;
       }
       if (a.poison) {
         if (!room.potions.poison) fail('poisonUsed');
@@ -545,31 +632,46 @@ function act(room, me, a) {
       if (!t || !t.alive || t.id === me.id) fail('badTarget');
       return resolveShot(room, t.id);
     }
+    case 'nominate': {
+      if (room.phase !== 'nominate' || !me.alive) fail('notNow');
+      if (room.noms[me.id]) fail('already');
+      const t = player(room, a.target);
+      if (!t || !t.alive || t.id === me.id) fail('badTarget');
+      room.noms[me.id] = t.id;
+      if (allDone(alive(room), (p) => room.noms[p.id])) { broadcast(room); setTimeout(() => resolveNominate(room), 1000); return; }
+      break;
+    }
     case 'vote': {
       if (room.phase !== 'vote' || !me.alive) fail('notNow');
       if (room.votes[me.id]) fail('already');
       const t = player(room, a.target);
       if (!t || !t.alive || t.id === me.id) fail('badTarget');
+      if (room.ballot && !room.ballot.includes(t.id)) fail('notOnBallot');
       room.votes[me.id] = t.id;
-      if (alive(room).every((p) => room.votes[p.id])) { broadcast(room); setTimeout(() => resolveVote(room), 1200); return; }
+      if (allDone(alive(room), (p) => room.votes[p.id])) { broadcast(room); setTimeout(() => resolveVote(room), 1200); return; }
       break;
     }
     case 'chat': {
-      const text = String(a.text || '').trim().slice(0, 300);
+      let text = String(a.text || '').trim().slice(0, 300);
       if (!text) return;
       const ch = a.channel;
       if (ch === 'day') {
-        if (!me.alive || !['day', 'vote', 'morning', 'voteResult', 'shot', 'hades'].includes(room.phase)) fail('dayChatClosed');
+        if (!me.alive || !['day', 'vote', 'nominate', 'morning', 'voteResult', 'shot', 'hades'].includes(room.phase)) fail('dayChatClosed');
       } else if (ch === 'titans') {
         if (!me.alive || me.role !== 'titan' || !['night', 'potion'].includes(room.phase)) fail('titanChatClosed');
       } else if (ch === 'dead') {
         if (me.alive || room.phase === 'lobby') fail('deadOnly');
       } else fail('badChat');
       const now = Date.now();
+      if (ch === 'day' && slowChat(room)) {
+        text = text.slice(0, SLOW.max);
+        if (me.lastDayChat && now - me.lastDayChat < SLOW.cooldown * 1000) fail('slow');
+        me.lastDayChat = now;
+      }
       if (me.lastChat && now - me.lastChat < 400) fail('tooFast');
       me.lastChat = now;
       pushChat(room, ch, me, text);
-      break;
+      return;
     }
     case 'rematch':
       if (!isHost) fail('hostOnly');
@@ -588,7 +690,7 @@ function act(room, me, a) {
       break;
     default: fail('unknown');
   }
-  broadcast(room);
+  broadcastSoon(room);
 }
 
 // ---------------------------------------------------------------- HTTP
@@ -631,7 +733,7 @@ async function api(req, res, url) {
       'Cache-Control': 'no-store', Connection: 'keep-alive', 'X-Accel-Buffering': 'no',
     });
     res.write('retry: 2000\n\n');
-    const entry = { res, playerId: me.id };
+    const entry = { res, playerId: me.id, chatKey: null };
     if (!streams.has(room.code)) streams.set(room.code, new Set());
     streams.get(room.code).add(entry);
     me.connected = (me.connected || 0) + 1;
@@ -734,4 +836,4 @@ setInterval(() => {
 if (require.main === module) {
   server.listen(PORT, () => console.log(`Сървърът слуша на порт ${PORT}`));
 }
-module.exports = { server, rooms, ROLES, PRESETS, T, composition, balance };
+module.exports = { server, rooms, ROLES, T, composition, balance, autoTitans, autoSpecials, BIG_AT };

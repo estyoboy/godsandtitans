@@ -111,6 +111,9 @@ function connect(code) {
     const v = JSON.parse(ev.data);
     if (v.kicked) return leaveLocal();
     $('#banner').hidden = true;
+    if (v.chatMsg) return onChatMsg(v.chatMsg);
+    // Пълният чат идва само при свързване или нов достъп; иначе пазим наличния.
+    if (!v.chat) v.chat = (S && S.chatEpoch === v.chatEpoch && S.chat) ? S.chat : {};
     setState(v);
   };
   es.onerror = () => {
@@ -131,11 +134,21 @@ function leaveLocal() {
   history.replaceState(null, '', location.pathname);
   render();
 }
+function onChatMsg({ ch, m, epoch }) {
+  if (!S || epoch !== S.chatEpoch) return;
+  const list = ((S.chat ||= {})[ch] ||= []);
+  list.push(m);
+  if (list.length > 200) list.splice(0, list.length - 200);
+  const main = $('#main');
+  const far = main.scrollHeight - main.scrollTop - main.clientHeight > 120;
+  render();
+  if (far && ui.autoMain && m.from !== S.me.id) { const b = $('#newmsg'); b.textContent = t('chat.new'); b.hidden = false; }
+}
 function setState(v) {
   offset = v.serverNow - Date.now();
   const key = v.phase + ':' + v.round;
   if (key !== ui.phaseKey) {
-    ui.phaseKey = key; ui.sel = null; ui.potion = null;
+    ui.phaseKey = key; ui.sel = null; ui.potion = null; ui.q = '';
     ui.total = v.phaseEndsAt ? v.phaseEndsAt - v.serverNow : 0;
     if (v.phase === 'lobby' || v.phase === 'end') ui.tab = 'log';
   }
@@ -197,6 +210,7 @@ function render() {
   else if (!S.me.alive) view = spectatorView();
   else if (S.phase === 'night' || S.phase === 'potion') view = nightView();
   else if (S.phase === 'day') view = dayView();
+  else if (S.phase === 'nominate') view = nominateView();
   else if (S.phase === 'vote') view = voteView();
   mount('top', [['h', view.top]]);
   mount('main', view.main);
@@ -229,18 +243,23 @@ function privateNotes() {
 }
 function chatList(msgs, k, cls = '') {
   const body = msgs && msgs.length
-    ? msgs.map((m) => `<div class="msg ${m.from === S.me.id ? 'mine' : ''}"><span class="who">${esc(m.name)}</span><span class="tx">${esc(m.text)}</span><span class="tm">${hhmm(m.t)}</span></div>`).join('')
+    ? msgs.map((m) => `<div class="msg ${m.from === S.me.id ? 'mine' : ''} ${m.from !== S.me.id && m.text.toLowerCase().includes(S.me.name.toLowerCase()) ? 'mention' : ''}"><span class="who">${esc(m.name)}</span><span class="tx">${esc(m.text)}</span><span class="tm">${hhmm(m.t)}</span></div>`).join('')
     : `<div class="chat-empty">${esc(t('noMsgs'))}</div>`;
   return `<div class="chat ${cls} ${cls ? 'autoscroll' : ''}" data-k="${k}">${body}</div>`;
 }
-const chatBar = (ch, ph) => `<form class="chatbar" data-chat="${ch}"><input class="input" name="t" maxlength="300" autocomplete="off" enterkeyhint="send" placeholder="${esc(ph || t('chatPh'))}" id="in-${ch}"><button type="submit" aria-label="send">${I.send}</button></form>`;
+const chatBar = (ch, ph) => {
+  const slow = ch === 'day' && S && S.slow;
+  return `${slow ? `<div class="slow-note">${esc(t('chat.slow', { s: S.slow.cooldown, n: S.slow.max }))} <span id="cnt-day"></span></div>` : ''}<form class="chatbar" data-chat="${ch}"><input class="input" name="t" maxlength="${slow ? S.slow.max : 300}" autocomplete="off" enterkeyhint="send" placeholder="${esc(ph || t('chatPh'))}" id="in-${ch}"><button type="submit" aria-label="send" id="send-${ch}">${I.send}</button></form>`;
+};
 const done = (txt) => `<div class="done">${I.check}${esc(txt)}</div>`;
 const cardBtn = `<button class="iconbtn" data-act="mycard" aria-label="${esc(t('card.mine'))}">${I.card}</button>`;
 const bigQ = (icon, txt) => `<div class="big-q"><span class="qi">${I[icon]}</span> ${esc(txt)}</div>`;
 
+const searchBox = (n) => (n > 12 ? `<input class="input search" id="q" type="search" placeholder="${esc(t('searchPh'))}" autocomplete="off" value="${esc(ui.q || '')}">` : '');
+const matchQ = (p) => !ui.q || p.name.toLowerCase().includes(ui.q.toLowerCase());
 function pickList(list, { mine = null, disabledIds = [], marks = {}, subs = {} } = {}) {
   const locked = !!mine;
-  return `<div class="pick">${list.map((p) => {
+  return `<div class="pick">${list.filter((p) => matchQ(p) || (mine || ui.sel) === p.id).map((p) => {
     const sel = Array.isArray(ui.sel) ? ui.sel.includes(p.id) : (mine || ui.sel) === p.id;
     const dis = locked || disabledIds.includes(p.id);
     return `<button data-pick="${p.id}" class="${sel ? 'sel' : ''}" aria-pressed="${sel}" ${dis ? 'disabled' : ''}>
@@ -285,8 +304,9 @@ function lobbyView() {
   const bal = b <= -3 ? ['bal.titans', 'titans'] : b >= 5 ? ['bal.gods', 'gods'] : ['bal.even', 'special'];
   const custom = s.mode === 'custom';
   const val = (r) => { const v = S.values[r]; return `${v > 0 ? '+' : ''}${v}`; };
+  const tNow = Math.min(s.titans, S.maxTitans);
   const roleRows = custom ? `
-    <div class="set" ${dis}><span>${esc(t('lobby.titans'))}</span><div class="chips">${Array.from({ length: Math.min(4, S.maxTitans) }, (_, i) => i + 1).map((v) => `<button class="chip ${s.titans === v ? 'on' : ''}" data-set="titans" data-val="${v}">${v}</button>`).join('')}</div></div>
+    <div class="set" ${dis}><span>${esc(t('lobby.titans'))}</span><div class="stepper"><button data-set="titans" data-val="${Math.max(1, tNow - 1)}" aria-label="−">−</button><b class="stepv">${tNow}</b><button data-set="titans" data-val="${Math.min(S.maxTitans, tNow + 1)}" aria-label="+">+</button></div></div>
     ${SPECIALS.map((r) => `<div class="set" ${dis}><span>${esc(roleName(r))} <span class="small muted">(${val(r)})</span>${r === 'demeter' ? `<div class="small muted">${esc(t('lobby.needHades'))}</div>` : ''}</span><button class="toggle ${s.roles[r] ? 'on' : ''}" data-role="${r}" aria-label="${esc(roleName(r))}"></button></div>`).join('')}
     <div class="foot-note">${esc(t('lobby.rest'))}</div>` : '';
   return {
@@ -294,14 +314,19 @@ function lobbyView() {
     main: [
       ['code', `<div class="panel"><div class="center muted">${esc(t('lobby.code'))}</div><div class="codebox" style="margin-top:6px"><div class="code">${esc(S.code)}</div><button class="iconbtn" data-act="copy" aria-label="copy">${I.copy}</button></div>
         <button class="linkbtn" data-act="share">${esc(t('lobby.share'))}</button></div>`],
-      ['players', `<div class="panel"><h3>${esc(t('lobby.players', { n, max: S.maxPlayers }))}</h3><div class="rows">${S.players.map((p) => `
-        <div class="row ${p.connected ? '' : 'off'}"><span class="av">${I.user}</span><span class="nm">${esc(p.name)}${p.id === S.me.id ? ` <span class="tag">${esc(t('lobby.you'))}</span>` : ''}</span>${p.isHost ? `<span class="crown">${I.crown}</span>` : ''}</div>`).join('')}</div></div>`],
+      ['players-h', `<div class="panel"><h3>${esc(t('lobby.players', { n, max: S.maxPlayers }))}</h3>${n > 20 ? searchBox(n) : ''}</div>`],
+      ['players', `<div class="panel tight">${n > 12
+        ? `<div class="namegrid">${S.players.filter(matchQ).map((p) => `<span class="nchip ${p.connected ? '' : 'off'} ${p.id === S.me.id ? 'me' : ''}">${p.isHost ? `<span class="crown sm">${I.crown}</span>` : ''}${esc(p.name)}</span>`).join('')}</div>`
+        : `<div class="rows">${S.players.map((p) => `
+        <div class="row ${p.connected ? '' : 'off'}"><span class="av">${I.user}</span><span class="nm">${esc(p.name)}${p.id === S.me.id ? ` <span class="tag">${esc(t('lobby.you'))}</span>` : ''}</span>${p.isHost ? `<span class="crown">${I.crown}</span>` : ''}</div>`).join('')}</div>`}</div>`],
       ['comp', `<div class="panel"><h3>${esc(t('lobby.cards'))}${host ? '' : ` <span class="small muted">${esc(t('lobby.hostPicks'))}</span>`}</h3>
         <div class="set" ${dis}><span>${esc(t('lobby.mode'))}</span><div class="chips"><button class="chip ${custom ? '' : 'on'}" data-set="mode" data-val="auto">${esc(t('lobby.auto'))}</button><button class="chip ${custom ? 'on' : ''}" data-set="mode" data-val="custom">${esc(t('lobby.custom'))}</button></div></div>
         ${roleRows}
         <div class="tally" style="margin-top:10px">${comp}</div>
         <div class="center small" style="margin-top:8px">${esc(t('lobby.balance'))}: <span class="badge ${bal[1]}">${b > 0 ? '+' : ''}${b} · ${esc(t(bal[0]))}</span></div>
         ${custom ? '' : `<div class="foot-note">${esc(t('lobby.autoNote'))}</div>`}
+        ${S.previewFor && S.previewFor > n ? `<div class="foot-note">${esc(t('lobby.preview', { n: S.previewFor }))}</div>` : ''}
+        ${Math.max(n, S.previewFor || 0) >= S.bigAt ? `<div class="foot-note note-gold">${esc(t('lobby.big', { n: S.bigAt }))}</div>` : ''}
         ${n <= 5 ? `<div class="foot-note">${esc(t('lobby.quiet'))}</div>` : ''}</div>`],
       ['hades', S.composition.hades ? `<div class="panel"><h3>${esc(t('lobby.hades'))}</h3>
         <div class="set" ${dis}><span></span><div class="chips"><button class="chip ${s.hadesRule === 'titans' ? 'on' : ''}" data-set="hadesRule" data-val="titans">${esc(t('lobby.hadesTitans'))}</button><button class="chip ${s.hadesRule === 'any' ? 'on' : ''}" data-set="hadesRule" data-val="any">${esc(t('lobby.hadesAny'))}</button></div></div>
@@ -360,8 +385,9 @@ function nightView() {
       top,
       main: [
         ['mates', head], ['wchat', chatPanel], ['wbar', allies.length ? chatBar('titans', t('n.titanChatPh')) : ''],
+        ['search', searchBox(targets.length)],
         ['pick', `<div class="panel"><h3>${esc(t('n.attack'))}</h3>${pickList(targets, { mine: lockedPick, marks })}
-          <div class="foot-note">${esc(t(heraStep ? 'n.chosen' : 'n.majority'))}</div></div>`],
+          <div class="foot-note">${S.attacks > 1 && !heraStep ? esc(t('n.attacks', { k: S.attacks })) + ' ' : ''}${esc(t(heraStep ? 'n.chosen' : 'n.majority'))}</div></div>`],
       ],
       foot: confirmFoot(),
     };
@@ -406,14 +432,20 @@ function nightView() {
     if (!heraStep) return sleep(`<p class="center small note-gold">${esc(t('n.heraLater'))}</p>${love}`);
     const h = S.hera || {};
     if (h.done) return { ...sleep(), main: [['w', `<div class="bigicon moon"></div><div class="ribbon">${esc(t('n.done'))}</div><p class="lead">${esc(t('picked'))}</p>`]] };
-    const st = ui.potion || (ui.potion = { save: false, poison: null });
+    const st = ui.potion || (ui.potion = { save: null, poison: null });
+    const vs = h.victims || [];
+    let victimHtml;
+    if (!vs.length) victimHtml = `<div class="lead">${esc(t('n.noVictim'))}</div>`;
+    else if (vs.length === 1) {
+      victimHtml = `<div class="lead">${esc(t('n.attacked', { name: vs[0].name }))}</div>${h.heal ? `<button class="btn ${st.save ? '' : 'sec'} slim" data-save="${vs[0].id}" style="margin-top:8px">${esc(t(st.save ? 'n.saving' : 'n.save'))}</button>` : `<div class="muted small">${esc(t('n.healUsed'))}</div>`}`;
+    } else {
+      victimHtml = `<div class="lead">${esc(t('n.attackedMany'))}</div>${h.heal ? `<div class="small muted" style="margin:6px 0">${esc(t('n.saveWho'))}</div><div class="pick">${vs.map((v) => `<button data-save="${v.id}" class="${st.save === v.id ? 'sel' : ''}" aria-pressed="${st.save === v.id}"><span class="av">${I.shield}</span><span class="nm">${esc(v.name)}</span><span class="radio"></span></button>`).join('')}</div>` : `<div class="rows">${vs.map((v) => `<div class="row"><span class="nm">${esc(v.name)}</span></div>`).join('')}</div><div class="muted small">${esc(t('n.healUsed'))}</div>`}`;
+    }
     return {
       top,
       main: [
         ['q', bigQ('flask', t('n.hera'))],
-        ['victim', `<div class="panel center">${h.victim
-          ? `<div class="lead">${esc(t('n.attacked', { name: h.victim.name }))}</div>${h.heal ? `<button class="btn ${st.save ? '' : 'sec'} slim" data-act="potion-save" style="margin-top:8px">${esc(t(st.save ? 'n.saving' : 'n.save'))}</button>` : `<div class="muted small">${esc(t('n.healUsed'))}</div>`}`
-          : `<div class="lead">${esc(t('n.noVictim'))}</div>`}</div>`],
+        ['victim', `<div class="panel center">${victimHtml}</div>`],
         ['poison', h.poison
           ? `<div class="panel"><h3>${esc(t('n.poison'))}</h3><div class="pick">${alivePlayers().filter((p) => p.id !== S.me.id).map((p) => `<button data-poison="${p.id}" class="${st.poison === p.id ? 'sel' : ''}"><span class="av">${I.skull}</span><span class="nm">${esc(p.name)}</span><span class="radio"></span></button>`).join('')}</div></div>`
           : `<div class="center muted small">${esc(t('n.poisonUsed'))}</div>`],
@@ -428,7 +460,7 @@ function nightView() {
 function deathsHtml(deaths, skipId) {
   const rest = deaths.filter((d) => d.id !== skipId);
   if (!rest.length) return '';
-  return `<div class="panel"><div class="rows">${rest.map((d) => `<div class="row dead"><span class="av">${d.cause === 'love' ? I.link : I.skull}</span><span class="nm">${esc(d.name)}${d.cause === 'love' ? ` <span class="tag">${esc(t('m.love'))}</span>` : ''}</span><span class="badge ${roleCls(d.role)}">${esc(roleName(d.role))}</span></div>`).join('')}</div></div>`;
+  return `<div class="panel"><div class="rows">${rest.map((d) => `<div class="row dead"><span class="av">${d.cause === 'love' ? I.link : I.skull}</span><span class="nm">${esc(d.name)}${d.cause === 'love' ? ` <span class="tag">${esc(t('m.love'))}</span>` : d.cause === 'left' ? ` <span class="tag">${esc(t('m.left'))}</span>` : ''}</span><span class="badge ${roleCls(d.role)}">${esc(roleName(d.role))}</span></div>`).join('')}</div></div>`;
 }
 
 function morningView() {
@@ -466,25 +498,43 @@ function dayView() {
   };
 }
 
+function nominateView() {
+  const al = alivePlayers(); const n = al.filter((p) => p.voted).length;
+  const list = al.filter((p) => p.id !== S.me.id);
+  return {
+    top: header({ title: t('ph.nominate'), icon: 'scales', timer: true, sky: 'dusk' }),
+    main: [['q', `<p class="lead">${esc(t('nm.pick'))}</p>`], ['search', searchBox(list.length)], ['pick', pickList(list, { mine: S.myNom })]],
+    foot: [['f', `${S.myNom ? done(t('nm.done')) : `<button class="btn red" data-act="nominate" ${ui.sel ? '' : 'disabled'}>${esc(t('nm.go'))}</button>`}
+      <div class="foot-note">${esc(t('nm.count', { a: n, b: al.length, n: 6 }))}</div>`]],
+  };
+}
+
 function voteView() {
   const al = alivePlayers(); const votedN = al.filter((p) => p.voted).length;
+  const pool = (S.ballot ? al.filter((p) => S.ballot.includes(p.id)) : al).filter((p) => p.id !== S.me.id);
+  const m = S.big ? Math.max(1, Math.ceil(al.length / S.bigAt)) : 1;
+  const counts = {}; (S.nomTally || []).forEach((x) => { counts[x.name] = x.count; });
+  const subs = {}; if (S.ballot) pool.forEach((p) => { if (counts[p.name]) subs[p.id] = `◆ ${counts[p.name]}`; });
   return {
     top: header({ title: t('ph.vote'), icon: 'scales', timer: true, sky: 'dusk' }),
-    main: [['q', `<p class="lead">${esc(t('v.pick'))}</p>`], ['pick', pickList(al.filter((p) => p.id !== S.me.id), { mine: S.myVote })]],
+    main: [['q', `<p class="lead">${esc(t('v.pick'))}</p>${S.ballot ? `<div class="center small note-gold">${esc(t('v.ballot'))}</div>` : ''}`], ['search', searchBox(pool.length)], ['pick', pickList(pool, { mine: S.myVote, subs })]],
     foot: [['f', `${S.myVote ? done(t('v.done')) : `<button class="btn red" data-act="vote" ${ui.sel ? '' : 'disabled'}>${esc(t('v.vote'))}</button>`}
-      <div class="foot-note">${esc(t('v.count', { a: votedN, b: al.length }))}</div>`]],
+      <div class="foot-note">${esc(m > 1 ? t('v.countBig', { a: votedN, b: al.length, m }) : t('v.count', { a: votedN, b: al.length }))}</div>`]],
   };
 }
 
 function voteResultView() {
-  const r = S.voteReveal || { votes: [], tally: [] };
-  const o = r.out;
+  const r = S.voteReveal || { votes: [], tally: [], outs: [] };
+  const outs = r.outs || [];
+  const o = outs.length === 1 ? outs[0] : null;
   return {
     top: header({ title: t('ph.result'), icon: 'scales', timer: true, sky: 'dusk' }),
     main: [
       ['res', o
         ? `<div class="ribbon">${esc(o.id === S.me.id ? t('r.youOut') : t('r.out', { name: o.name }))}</div>${faceCard(o.role)}<p class="lead">${esc(t('r.was', { name: o.name, role: roleName(o.role) }))}</p>${r.zeusBreak ? `<p class="center small note-gold">${esc(t('r.zeus'))}</p>` : ''}${deathsHtml(r.deaths || [], o.id)}`
-        : `<div class="ribbon">${esc(t(r.tie ? 'r.tie' : 'r.noVotes'))}</div><p class="lead">${esc(t('r.nobody'))}</p>`],
+        : outs.length > 1
+          ? `<div class="ribbon">${esc(t('r.outMany', { n: outs.length }))}</div><div class="cardrow">${outs.slice(0, 2).map((x) => faceCard(x.role)).join('')}</div>${r.zeusBreak ? `<p class="center small note-gold">${esc(t('r.zeus'))}</p>` : ''}${deathsHtml(r.deaths || [])}`
+          : `<div class="ribbon">${esc(t(r.tie ? 'r.tie' : 'r.noVotes'))}</div><p class="lead">${esc(t('r.nobody'))}</p>${deathsHtml(r.deaths || [])}`],
       ['votes', `<div class="panel"><h3>${esc(t('r.votes'))}</h3>${r.tally.length ? `<div class="tally">${r.tally.map((x) => `<span class="badge gods">${esc(x.name)}: ${x.count}</span>`).join('')}</div><hr class="orn-line">` : ''}
         <div class="votes">${r.votes.length ? r.votes.map((v) => `<div class="v"><span>${esc(v.voter)}</span><span>→ ${esc(v.target)}</span></div>`).join('') : `<div class="chat-empty">${esc(t('r.nobodyVoted'))}</div>`}</div></div>`],
     ],
@@ -524,7 +574,7 @@ function logLine(e) {
     case 'night': return ['moon', t('log.night', { r: e.r }), t('log.nightT')];
     case 'quiet': return ['sun', t('log.quiet'), t('log.quietT')];
     case 'day': return ['sun', t('log.day', { r: e.r }), t('log.dayT')];
-    case 'death': return [e.cause === 'vote' ? 'scales' : e.cause === 'love' ? 'link' : e.cause === 'shot' ? 'bident' : 'skull', t('log.death', { name: e.name }), `${t('log.c.' + e.cause)} ${t('log.was', { role: roleName(e.role) })}`];
+    case 'death': return [e.cause === 'vote' || e.cause === 'left' ? 'scales' : e.cause === 'love' ? 'link' : e.cause === 'shot' ? 'bident' : 'skull', t('log.death', { name: e.name }), `${t('log.c.' + e.cause)} ${t('log.was', { role: roleName(e.role) })}`];
     case 'voteNone': return ['scales', t('log.vote'), t(e.tie ? 'log.tie' : 'log.noVote')];
     case 'shotNone': return ['bident', t('ph.hades'), t('log.shotNone', { name: e.name })];
     case 'end': return ['star', t('e.' + e.winner), ''];
@@ -536,8 +586,8 @@ function logHtml(log) {
 }
 
 function spectatorView() {
-  const sub = { night: t('n.nightN', { r: S.round }), potion: t('n.nightN', { r: S.round }), day: t('ph.day', { r: S.round }), vote: t('ph.vote') }[S.phase] || '';
-  const sky = { night: 'night', potion: 'night', day: 'day', vote: 'dusk' }[S.phase] || 'night';
+  const sub = { night: t('n.nightN', { r: S.round }), potion: t('n.nightN', { r: S.round }), day: t('ph.day', { r: S.round }), nominate: t('ph.nominate'), vote: t('ph.vote') }[S.phase] || '';
+  const sky = { night: 'night', potion: 'night', day: 'day', nominate: 'dusk', vote: 'dusk' }[S.phase] || 'night';
   const tb = ui.tab;
   if (tb !== 'log') ui.autoMain = true;
   const content = tb === 'log' ? logHtml(S.log) : tb === 'dead' ? chatList(S.chat.dead, 'x') : chatList(S.chat.day, 'd');
@@ -615,8 +665,10 @@ document.addEventListener('click', async (e) => {
     } else ui.sel = id;
     render(); return;
   }
+  const sv = e.target.closest('[data-save]');
+  if (sv) { const st = ui.potion || (ui.potion = { save: null, poison: null }); st.save = st.save === sv.dataset.save ? null : sv.dataset.save; render(); return; }
   const po = e.target.closest('[data-poison]');
-  if (po) { const st = ui.potion || (ui.potion = { save: false, poison: null }); st.poison = st.poison === po.dataset.poison ? null : po.dataset.poison; render(); return; }
+  if (po) { const st = ui.potion || (ui.potion = { save: null, poison: null }); st.poison = st.poison === po.dataset.poison ? null : po.dataset.poison; render(); return; }
   const ro = e.target.closest('[data-role]');
   if (ro && S && S.me.isHost) { act('settings', { settings: { role: ro.dataset.role } }); return; }
   const tab = e.target.closest('[data-tab]');
@@ -663,8 +715,9 @@ document.addEventListener('click', async (e) => {
     case 'aphrodite': if (Array.isArray(ui.sel) && ui.sel.length === 2) act('night', { targets: ui.sel }); break;
     case 'vote': if (ui.sel) act('vote', { target: ui.sel }); break;
     case 'shoot': if (ui.sel) act('shoot', { target: ui.sel }); break;
-    case 'potion-save': { const st = ui.potion || (ui.potion = { save: false, poison: null }); st.save = !st.save; render(); break; }
-    case 'potion': { const st = ui.potion || {}; act('potion', { save: !!st.save, poison: st.poison || null }); break; }
+    case 'potion': { const st = ui.potion || {}; act('potion', { save: st.save || null, poison: st.poison || null }); break; }
+    case 'nominate': if (ui.sel) act('nominate', { target: ui.sel }); break;
+    case 'newmsg': { const mm = $('#main'); mm.scrollTop = mm.scrollHeight; $('#newmsg').hidden = true; break; }
     case 'rematch': act('rematch'); break;
     case 'menu': menuSheet(); break;
     case 'players': playersSheet(); break;
@@ -688,7 +741,9 @@ document.addEventListener('submit', async (e) => {
   const inp = f.querySelector('input');
   const text = inp.value.trim();
   if (!text) return;
+  if (f.dataset.chat === 'day' && S.slow && ui.nextDay && Date.now() < ui.nextDay) { toast(t('err.slow')); return; }
   inp.value = '';
+  if (f.dataset.chat === 'day' && S.slow) ui.nextDay = Date.now() + S.slow.cooldown * 1000;
   await act('chat', { channel: f.dataset.chat, text });
   inp.focus();
 });
@@ -697,7 +752,11 @@ document.addEventListener('keydown', (e) => {
     document.querySelector(ui.joinOpen ? '[data-act="join"]' : '[data-act="create"]')?.click();
   }
 });
-document.addEventListener('input', (e) => { if (e.target.id === 'cd') e.target.value = e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ''); });
+document.addEventListener('input', (e) => {
+  if (e.target.id === 'cd') e.target.value = e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '');
+  if (e.target.id === 'q') { ui.q = e.target.value; render(); }
+  if (e.target.id === 'in-day') tick();
+});
 
 // --------------------------- скрита карта: показва се само докато се държи
 function hideCards() {
@@ -721,6 +780,13 @@ document.addEventListener('contextmenu', (e) => { if (e.target.closest('.card'))
 
 // ------------------------------------------------------------ таймер
 function tick() {
+  const cnt = $('#cnt-day');
+  if (cnt && S && S.slow) {
+    const wait = Math.ceil(((ui.nextDay || 0) - Date.now()) / 1000);
+    const len = ($('#in-day')?.value || '').length;
+    cnt.textContent = wait > 0 ? `· ${t('chat.wait', { s: wait })}` : `· ${len}/${S.slow.max}`;
+    const btn = $('#send-day'); if (btn) btn.disabled = wait > 0;
+  }
   const el = $('#tmr');
   if (!el || !S || !S.phaseEndsAt) return;
   const left = Math.max(0, S.phaseEndsAt - (Date.now() + offset));
