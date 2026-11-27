@@ -1,0 +1,14 @@
+{
+  "name": "gods-vs-titans-server",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Сървър за играта Богове срещу Титани (без външни зависимости)",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node test.js"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}

@@ -1,0 +1,9 @@
+{
+  "appId": "bg.godsandtitans.app",
+  "appName": "Богове срещу Титани",
+  "webDir": "www",
+  "backgroundColor": "#101620",
+  "server": {
+    "androidScheme": "https"
+  }
+}

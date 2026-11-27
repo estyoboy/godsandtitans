@@ -1,0 +1,18 @@
+id	bg_name	en_name	bg_ability	en_ability
+zeus	Зевс	Zeus	При равенство твоят глас може да реши вота.	Your vote can break a tie.
+aphrodite	Афродита	Aphrodite	През първата нощ свържи съдбите на двама играчи.	On the first night, bind the fates of two players.
+apollo	Аполон	Apollo	Научи дали избраният играч е Титан.	Learn whether the chosen player is a Titan.
+hades	Хадес	Hades	Ако отпаднеш от нападение на Титаните, посочи кого да вземеш със себе си.	If eliminated by a Titan attack, choose someone to take with you.
+demeter	Деметра	Demeter	Хадес те пази от нападение на Титаните, докато е жив.	While Hades is alive, he protects you from Titan attacks.
+hera	Хера	Hera	Имаш една лечебна и една отровна отвара.	You have one healing potion and one poison potion.
+athena	Атина	Athena	Пази един играч от нощното нападение. Не избирай същия две нощи подред.	Protect one player from a night attack. Choose a different player from last night.
+poseidon	Посейдон	Poseidon	Блокирай личния нощен ход на един играч.	Cancel one player's personal night action.
+ares	Арес	Ares	Предизвикай двама играчи. Дневният вот е между тях.	Challenge two players. The day vote is between them.
+hephaestus	Хефест	Hephaestus	Дай броня, която спира едно нападение на Титаните.	Grant armor that stops one Titan attack.
+hermes	Хермес	Hermes	Научи дали някой е насочил нощно действие към избрания играч.	Learn whether anyone targeted the chosen player with a night action.
+dionysus	Дионис	Dionysus	Научи колко Титани са гласували срещу избрания кандидат.	Learn how many Titans voted against your chosen candidate.
+god	Бог	God	Ти си от Боговете. Обсъждай и гласувай през деня.	You are with the Gods. Discuss and vote during the day.
+titan	Титан	Titan	Гласувай за цел в тайния нощен вот на Титаните.	Vote for a target in the Titans' secret night ballot.
+oracle	Оракулът мълчи	The Silent Oracle	Ролите на отпадналите се разкриват след дневния вот.	Eliminated roles are revealed after the day vote.
+scales	Везните на съдбата	Scales of Fate	Този вот показва само сбора за всеки кандидат.	This vote shows only the total for each candidate.
+styx	Ехо от Стикс	Echoes of Styx	Отпадналите избират една готова фраза и един играч.	Spectators vote for one preset phrase and one player.

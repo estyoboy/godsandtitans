@@ -1,0 +1,17 @@
+{
+  "name": "gods-vs-titans-app",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Мобилна обвивка (Capacitor) за играта Богове срещу Титани",
+  "scripts": {
+    "sync": "cap sync",
+    "android": "cap open android",
+    "ios": "cap open ios"
+  },
+  "dependencies": {
+    "@capacitor/android": "^6.1.0",
+    "@capacitor/cli": "^6.1.0",
+    "@capacitor/core": "^6.1.0",
+    "@capacitor/ios": "^6.1.0"
+  }
+}
