@@ -337,9 +337,9 @@ function lobbyView() {
         <div class="set" ${dis}><span>${esc(t('lobby.vote'))}</span><div class="chips">${chips('voteTime', [30, 40, 60], (v) => esc(t('sec', { n: v })))}</div></div>
       </div>`],
     ],
-    foot: [['f', host
+    foot: [['f', `${host
       ? `<button class="btn" data-act="start" ${n < S.minPlayers ? 'disabled' : ''}>${esc(t('lobby.start'))}</button>${n < S.minPlayers ? `<div class="foot-note">${esc(t('lobby.needPlayers', { n: S.minPlayers }))}</div>` : ''}`
-      : `<div class="done">${esc(t('lobby.wait'))}</div>`]],
+      : `<div class="done">${esc(t('lobby.wait'))}</div>`}<button class="linkbtn" data-act="exit">${esc(t('menu.leave'))}</button>`]],
   };
 }
 
